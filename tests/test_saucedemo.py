@@ -1,41 +1,79 @@
-"""Casos independientes de login, catálogo y carrito."""
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from utils.helpers import iniciar_sesion
+"""Independent functional UI cases using Page Objects and external data."""
+import csv
+import json
+from pathlib import Path
+import pytest
+from pages.sauce import LoginPage, InventoryPage
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+with (DATA / "login.csv").open(encoding="utf-8", newline="") as file:
+    LOGIN_CASES = list(csv.DictReader(file))
 
 
-def test_login_exitoso(driver):
-    iniciar_sesion(driver)
-    assert "/inventory.html" in driver.current_url
-    assert driver.find_element(By.CLASS_NAME, "title").text == "Products"
-    assert driver.title == "Swag Labs"
+@pytest.fixture
+def inventory(driver):
+    case = LOGIN_CASES[0]
+    LoginPage(driver).login(case["user"], case["password"])
+    page = InventoryPage(driver)
+    assert page.title() == "Products"
+    return page
 
 
-def test_catalogo_visible(driver):
-    iniciar_sesion(driver)
-    assert driver.find_element(By.CLASS_NAME, "title").text == "Products"
-    assert driver.find_element(By.ID, "react-burger-menu-btn").is_displayed()
-    assert driver.find_element(By.CLASS_NAME, "product_sort_container").is_displayed()
-    productos = driver.find_elements(By.CLASS_NAME, "inventory_item")
-    assert productos, "El inventario no contiene productos"
-    primero = productos[0]
-    nombre = primero.find_element(By.CLASS_NAME, "inventory_item_name").text
-    precio = primero.find_element(By.CLASS_NAME, "inventory_item_price").text
-    assert nombre.strip(), "El primer producto no tiene nombre"
-    assert precio.startswith("$"), "El primer producto no muestra precio"
-    print(f"Primer producto: {nombre} | Precio: {precio}")
+@pytest.mark.ui
+@pytest.mark.parametrize("case", LOGIN_CASES, ids=[c["case"] for c in LOGIN_CASES])
+def test_login(driver, case):
+    login = LoginPage(driver).login(case["user"], case["password"])
+    if case["expected_error"]:
+        assert case["expected_error"] in login.error()
+        assert "/inventory.html" not in driver.current_url
+    else:
+        assert InventoryPage(driver).title() == "Products"
+        assert "/inventory.html" in driver.current_url
+        assert driver.title == "Swag Labs"
 
 
-def test_agregar_primer_producto_al_carrito(driver):
-    iniciar_sesion(driver)
-    espera = WebDriverWait(driver, 10)
-    primero = espera.until(EC.visibility_of_element_located((By.CLASS_NAME, "inventory_item")))
-    nombre = primero.find_element(By.CLASS_NAME, "inventory_item_name").text
-    primero.find_element(By.CSS_SELECTOR, "button[id^='add-to-cart']").click()
-    badge = espera.until(EC.visibility_of_element_located((By.CLASS_NAME, "shopping_cart_badge")))
-    assert badge.text == "1", f"Se esperaba 1 producto, se obtuvo {badge.text}"
-    driver.find_element(By.CLASS_NAME, "shopping_cart_link").click()
-    espera.until(EC.url_contains("/cart.html"))
-    nombres = [e.text for e in driver.find_elements(By.CLASS_NAME, "inventory_item_name")]
-    assert nombre in nombres, f"No aparece en el carrito el producto {nombre}"
+@pytest.mark.ui
+def test_catalog(inventory):
+    names = inventory.names()
+    prices = inventory.prices()
+    assert names and all(names)
+    assert len(names) == len(prices)
+    assert all(price > 0 for price in prices)
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("order,reverse", [("lohi", False), ("hilo", True)])
+def test_sort_prices(inventory, order, reverse):
+    inventory.sort(order)
+    prices = inventory.prices()
+    assert len(prices) > 1
+    assert prices == sorted(prices, reverse=reverse)
+
+
+@pytest.mark.ui
+def test_add_to_cart(inventory):
+    name = inventory.add_first()
+    assert inventory.badge() == "1"
+    assert inventory.open_cart().names() == [name]
+
+
+@pytest.mark.ui
+def test_remove_from_cart(inventory):
+    name = inventory.add_first()
+    cart = inventory.open_cart()
+    assert cart.names() == [name]
+    cart.remove_first()
+    assert cart.names() == []
+    assert not cart.badge_present()
+
+
+@pytest.mark.ui
+def test_complete_checkout(inventory):
+    data = json.loads((DATA / "checkout.json").read_text(encoding="utf-8"))
+    name = inventory.add_first()
+    cart = inventory.open_cart()
+    assert cart.names() == [name]
+    overview = cart.checkout().continue_with(**data)
+    assert overview.product_name() == name
+    assert overview.total().startswith("Total: $")
+    assert overview.finish().confirmation() == "Thank you for your order!"
