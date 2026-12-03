@@ -23,4 +23,7 @@ jobs:
         if: always()
         with:
           name: qa-results
-          path: reports/
+          path: |
+            reports/reporte.html
+            reports/ejecucion.log
+            reports/screenshots/20*T*.png
